@@ -138,14 +138,28 @@ def fetch_crypto_news() -> tuple[str, str]:
 }}
 """.strip()
 
-    response = client.models.generate_content(
-        model=GEMINI_MODEL,
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            temperature=0.4,
-        ),
-    )
+    response = None
+    last_err = None
+    for attempt in range(1, 5):
+        try:
+            print(f"  - Calling Gemini ({GEMINI_MODEL}), attempt {attempt}/4...")
+            response = client.models.generate_content(
+                model=GEMINI_MODEL,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    temperature=0.4,
+                ),
+            )
+            break
+        except Exception as exc:
+            last_err = exc
+            wait_sec = 5 * (2 ** (attempt - 1))
+            print(f"  - Gemini attempt {attempt} failed ({exc}). Retrying in {wait_sec}s...")
+            if attempt < 4:
+                time.sleep(wait_sec)
+    if response is None:
+        raise last_err
 
     raw_text = (response.text or "").strip()
     start_idx = raw_text.find("{")
