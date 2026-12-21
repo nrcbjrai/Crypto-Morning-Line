@@ -19,7 +19,14 @@ from google.genai import types
 BKK_TZ = timezone(timedelta(hours=7))
 OUTPUT_DIR = Path("output")
 TTS_VOICE = os.getenv("TTS_VOICE", "th-TH-PremwadeeNeural")
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+GEMINI_MODELS = [
+    m.strip()
+    for m in os.getenv(
+        "GEMINI_MODELS",
+        "gemini-3.5-flash-lite,gemini-3.8-flash,gemini-3.1-flash-lite",
+    ).split(",")
+    if m.strip()
+]
 
 RSS_FEEDS = [
     ("Cointelegraph", "https://cointelegraph.com/rss"),
@@ -140,24 +147,26 @@ def fetch_crypto_news() -> tuple[str, str]:
 
     response = None
     last_err = None
-    for attempt in range(1, 5):
-        try:
-            print(f"  - Calling Gemini ({GEMINI_MODEL}), attempt {attempt}/4...")
-            response = client.models.generate_content(
-                model=GEMINI_MODEL,
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    temperature=0.4,
-                ),
-            )
+    for model_name in GEMINI_MODELS:
+        for attempt in range(1, 3):
+            try:
+                print(f"  - Calling Gemini ({model_name}), attempt {attempt}/2...", flush=True)
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        temperature=0.4,
+                    ),
+                )
+                break
+            except Exception as exc:
+                last_err = exc
+                print(f"  - {model_name} attempt {attempt} failed: {exc}", flush=True)
+                if attempt < 2:
+                    time.sleep(5)
+        if response is not None:
             break
-        except Exception as exc:
-            last_err = exc
-            wait_sec = 5 * (2 ** (attempt - 1))
-            print(f"  - Gemini attempt {attempt} failed ({exc}). Retrying in {wait_sec}s...")
-            if attempt < 4:
-                time.sleep(wait_sec)
     if response is None:
         raise last_err
 
@@ -181,16 +190,15 @@ async def _edge_tts_save(script: str, mp3_path: Path) -> None:
 
 def synthesize_mp3(script: str, mp3_path: Path) -> None:
     """ลอง Edge TTS ก่อน (เสียงเนียน) หาก IP ของ GitHub Actions ถูกบล็อก ให้สลับใช้ gTTS ภาษาไทยอัตโนมัติ"""
-    for attempt in range(1, 3):
+    for attempt in range(1, 2):
         try:
-            print(f"  - Trying Edge TTS ({TTS_VOICE}), attempt {attempt}...")
+            print(f"  - Trying Edge TTS ({TTS_VOICE})...", flush=True)
             asyncio.run(_edge_tts_save(script, mp3_path))
             if mp3_path.exists() and mp3_path.stat().st_size > 1000:
-                print("  - Edge TTS succeeded!")
+                print("  - Edge TTS succeeded!", flush=True)
                 return
         except Exception as exc:
-            print(f"  - Edge TTS attempt {attempt} failed: {exc}")
-            time.sleep(2)
+            print(f"  - Edge TTS failed: {exc}", flush=True)
 
     print("  - Falling back to Google TTS (gTTS Thai)...")
     tts = gTTS(text=script, lang="th")
