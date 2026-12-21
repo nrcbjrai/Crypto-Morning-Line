@@ -4,7 +4,7 @@
 
 ## ภาพรวมการทำงาน
 1. **GitHub Actions** ปลุกสคริปต์ทุกเช้า (`05:50 น.` เวลาไทย เผื่อดีเลย์คิว ~5–10 นาที)
-2. **Gemini API (`gemini-2.5-flash`) + Google Search** ค้นหาข่าว Crypto ล่าสุดในรอบ 24 ชั่วโมง แล้วสร้าง:
+2. **Gemini API (`gemini-3.5-flash-lite`) + Google Search** ค้นหาข่าว Crypto ล่าสุดในรอบ 24 ชั่วโมง แล้วสร้าง:
    - ข้อความสรุปสำหรับอ่านใน LINE
    - สคริปต์ภาษาพูดสำหรับอ่านออกเสียง
 3. **Edge TTS (`th-TH-PremwadeeNeural`) + FFmpeg** แปลงสคริปต์เป็นไฟล์เสียง `.m4a`

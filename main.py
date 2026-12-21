@@ -15,7 +15,7 @@ from google.genai import types
 BKK_TZ = timezone(timedelta(hours=7))
 OUTPUT_DIR = Path("output")
 TTS_VOICE = os.getenv("TTS_VOICE", "th-TH-PremwadeeNeural")
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
 
 def get_today_str() -> str:
