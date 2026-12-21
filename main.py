@@ -11,6 +11,7 @@ from html import unescape
 from pathlib import Path
 
 import edge_tts
+from gtts import gTTS
 import requests
 from google import genai
 from google.genai import types
@@ -21,9 +22,9 @@ TTS_VOICE = os.getenv("TTS_VOICE", "th-TH-PremwadeeNeural")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
 RSS_FEEDS = [
-    ("CoinDesk", "https://www.coindesk.com/arc/outboundfeeds/rss/"),
     ("Cointelegraph", "https://cointelegraph.com/rss"),
     ("Decrypt", "https://decrypt.co/feed"),
+    ("CryptoSlate", "https://cryptoslate.com/feed/"),
 ]
 
 
@@ -159,9 +160,28 @@ def fetch_crypto_news() -> tuple[str, str]:
     return text_summary, audio_script
 
 
-async def synthesize_mp3(script: str, mp3_path: Path) -> None:
+async def _edge_tts_save(script: str, mp3_path: Path) -> None:
     communicate = edge_tts.Communicate(script, voice=TTS_VOICE, rate="+0%")
     await communicate.save(str(mp3_path))
+
+
+def synthesize_mp3(script: str, mp3_path: Path) -> None:
+    """ลอง Edge TTS ก่อน (เสียงเนียน) หาก IP ของ GitHub Actions ถูกบล็อก ให้สลับใช้ gTTS ภาษาไทยอัตโนมัติ"""
+    for attempt in range(1, 3):
+        try:
+            print(f"  - Trying Edge TTS ({TTS_VOICE}), attempt {attempt}...")
+            asyncio.run(_edge_tts_save(script, mp3_path))
+            if mp3_path.exists() and mp3_path.stat().st_size > 1000:
+                print("  - Edge TTS succeeded!")
+                return
+        except Exception as exc:
+            print(f"  - Edge TTS attempt {attempt} failed: {exc}")
+            time.sleep(2)
+
+    print("  - Falling back to Google TTS (gTTS Thai)...")
+    tts = gTTS(text=script, lang="th")
+    tts.save(str(mp3_path))
+    print("  - gTTS succeeded!")
 
 
 def convert_mp3_to_m4a(mp3_path: Path, m4a_path: Path) -> int:
@@ -203,8 +223,8 @@ def cmd_generate() -> None:
     print("1/3 Fetching live crypto prices & news, summarizing with Gemini...")
     text_summary, audio_script = fetch_crypto_news()
 
-    print(f"2/3 Generating Thai TTS ({TTS_VOICE})...")
-    asyncio.run(synthesize_mp3(audio_script, mp3_path))
+    print(f"2/3 Generating Thai TTS ({TTS_VOICE} with gTTS fallback)...")
+    synthesize_mp3(audio_script, mp3_path)
 
     print("3/3 Converting MP3 to M4A for LINE...")
     duration_ms = convert_mp3_to_m4a(mp3_path, m4a_path)
