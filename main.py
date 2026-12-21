@@ -1,10 +1,13 @@
 import asyncio
 import json
 import os
+import re
 import subprocess
 import sys
 import time
+import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
+from html import unescape
 from pathlib import Path
 
 import edge_tts
@@ -16,6 +19,12 @@ BKK_TZ = timezone(timedelta(hours=7))
 OUTPUT_DIR = Path("output")
 TTS_VOICE = os.getenv("TTS_VOICE", "th-TH-PremwadeeNeural")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+
+RSS_FEEDS = [
+    ("CoinDesk", "https://www.coindesk.com/arc/outboundfeeds/rss/"),
+    ("Cointelegraph", "https://cointelegraph.com/rss"),
+    ("Decrypt", "https://decrypt.co/feed"),
+]
 
 
 def get_today_str() -> str:
@@ -31,22 +40,100 @@ def get_thai_date_label() -> str:
     return f"{now.day} {months[now.month]} {now.year + 543}"
 
 
+def strip_html(text: str) -> str:
+    text = unescape(text or "")
+    text = re.sub(r"<[^>]+>", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def fetch_live_prices() -> str:
+    """ดึงราคาเหรียญหลักล่าสุด + % เปลี่ยนแปลง 24 ชม. จาก CoinGecko (ฟรี ไม่ต้องใช้ Key)"""
+    url = (
+        "https://api.coingecko.com/api/v3/simple/price"
+        "?ids=bitcoin,ethereum,solana,binancecoin,ripple"
+        "&vs_currencies=usd&include_24hr_change=true"
+    )
+    try:
+        resp = requests.get(url, timeout=15, headers={"User-Agent": "CryptoMorningBot/1.0"})
+        resp.raise_for_status()
+        data = resp.json()
+        mapping = [
+            ("bitcoin", "BTC"),
+            ("ethereum", "ETH"),
+            ("solana", "SOL"),
+            ("binancecoin", "BNB"),
+            ("ripple", "XRP"),
+        ]
+        lines = []
+        for coin_id, symbol in mapping:
+            info = data.get(coin_id)
+            if not info:
+                continue
+            price = info.get("usd", 0)
+            chg = info.get("usd_24h_change", 0)
+            sign = "+" if chg >= 0 else ""
+            lines.append(f"- {symbol}: ${price:,.2f} ({sign}{chg:.2f}% in 24h)")
+        return "\n".join(lines) if lines else "ไม่สามารถดึงราคาตลาดได้ในขณะนี้"
+    except Exception as exc:
+        print(f"Warning: CoinGecko price fetch failed: {exc}")
+        return "ไม่สามารถดึงราคาตลาดได้ในขณะนี้"
+
+
+def fetch_rss_news(max_per_feed: int = 5) -> str:
+    """ดึงพาดหัวและเนื้อหาข่าวย่อล่าสุดจากเว็บข่าวคริปโตชั้นนำ (ฟรี 100%)"""
+    items_out = []
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; CryptoMorningBot/1.0)"}
+
+    for source_name, feed_url in RSS_FEEDS:
+        try:
+            resp = requests.get(feed_url, timeout=15, headers=headers)
+            resp.raise_for_status()
+            root = ET.fromstring(resp.content)
+            count = 0
+            for item in root.findall(".//item"):
+                title = strip_html(item.findtext("title", ""))
+                desc = strip_html(item.findtext("description", ""))[:260]
+                pub_date = (item.findtext("pubDate", "") or "").strip()
+                if not title:
+                    continue
+                items_out.append(f"[{source_name}] ({pub_date}) {title}\n  {desc}")
+                count += 1
+                if count >= max_per_feed:
+                    break
+        except Exception as exc:
+            print(f"Warning: RSS fetch failed for {source_name}: {exc}")
+
+    if not items_out:
+        raise RuntimeError("Could not fetch any crypto news from RSS feeds.")
+    return "\n\n".join(items_out)
+
+
 def fetch_crypto_news() -> tuple[str, str]:
-    """ใช้ Gemini + Google Search Grounding ดึงและสรุปข่าว Crypto ประจำวัน"""
+    """รวบรวมราคา + ข่าวสด แล้วให้ Gemini สรุปเป็นข้อความอ่านใน LINE และสคริปต์เสียงภาษาไทย"""
+    print("  - Fetching live crypto prices...")
+    prices_text = fetch_live_prices()
+    print("  - Fetching latest crypto RSS news...")
+    rss_text = fetch_rss_news(max_per_feed=5)
+
     api_key = os.environ["GEMINI_API_KEY"]
     client = genai.Client(api_key=api_key)
     today_label = get_thai_date_label()
-    today_iso = get_today_str()
 
     prompt = f"""
-วันนี้วันที่ {today_label} ({today_iso})
+วันนี้วันที่ {today_label}
 คุณคือผู้ประกาศข่าวและนักวิเคราะห์ด้าน Cryptocurrency มืออาชีพ
-จงค้นหาข่าวสารล่าสุดในรอบ 24 ชั่วโมงที่ผ่านมาเกี่ยวกับ **Cryptocurrency เท่านั้น** (เช่น ราคาและการเคลื่อนไหวของ Bitcoin, Ethereum, Altcoin เด่นๆ, ข่าว ETF, กฎระเบียบ/SEC, ตลาดคริปโตโลก และข่าวสำคัญที่นักลงทุนควรรู้)
+ด้านล่างนี้คือข้อมูลราคาตลาดล่าสุดและข่าวสาร Cryptocurrency ที่เพิ่งดึงมาสดๆ ในเช้าวันนี้:
 
-กรุณาตอบกลับเป็น JSON เท่านั้น โดยมีโครงสร้างดังนี้ (ห้ามใส่ markdown code fence ครอบ):
+=== ราคาตลาดล่าสุด (24 ชม.) ===
+{prices_text}
+
+=== ข่าวสาร Cryptocurrency ล่าสุด ===
+{rss_text}
+
+กรุณาคัดเลือกข่าวที่สำคัญและน่าสนใจที่สุด 4-6 ข่าว (ตัดข่าวซ้ำออก) แล้วสรุปเป็นภาษาไทย โดยตอบกลับเป็น JSON ที่มีโครงสร้างดังนี้:
 {{
-  "text_summary": "ข้อความสรุปข่าวสำหรับส่งอ่านใน LINE ใช้ภาษาไทยกระชับ อ่านง่าย แบ่งหัวข้อด้วยอีโมจิและ bullet points เริ่มต้นด้วยหัวข้อ '🌅 สรุปข่าว Crypto เช้าวันที่ {today_label}' ความยาวไม่เกิน 2,500 ตัวอักษร",
-  "audio_script": "สคริปต์ภาษาพูดสำหรับให้ระบบอ่านออกเสียงเป็นพอดแคสต์ตอนเช้า ความยาวประมาณ 1.5 - 2 นาที ใช้ภาษาพูดที่เป็นธรรมชาติ สุภาพ อบอุ่น เริ่มต้นด้วยการทักทายตอนเช้า เช่น 'สวัสดีตอนเช้าครับ/ค่ะ มาอัปเดตข่าวคริปโตประจำวันที่ {today_label} กันค่ะ' ห้ามใส่สัญลักษณ์พิเศษ อีโมจิ bullet หรือลิงก์ URL และเขียนชื่อเหรียญหรือตัวเลขให้อ่านออกเสียงภาษาไทยได้ลื่นไหล"
+  "text_summary": "ข้อความสรุปข่าวสำหรับส่งอ่านใน LINE ใช้ภาษาไทยกระชับ อ่านง่าย แบ่งส่วนเป็น 1) ภาพรวมราคาเหรียญหลัก และ 2) ข่าวเด่นประจำเช้า ใช้หัวข้อและอีโมจิสวยงาม เริ่มต้นด้วย '🌅 สรุปข่าว Crypto เช้าวันที่ {today_label}' ความยาวไม่เกิน 2,500 ตัวอักษร",
+  "audio_script": "สคริปต์ภาษาพูดสำหรับให้ระบบอ่านออกเสียงเป็นพอดแคสต์ตอนเช้า ความยาวประมาณ 1.5 - 2 นาที ใช้ภาษาพูดที่เป็นธรรมชาติ สุภาพ อบอุ่น เริ่มต้นด้วยการทักทายตอนเช้า เช่น 'สวัสดีตอนเช้าค่ะ มาอัปเดตภาพรวมตลาดและข่าวคริปโตประจำวันที่ {today_label} กันค่ะ' ห้ามใส่สัญลักษณ์พิเศษ อีโมจิ bullet เครื่องหมายดอลลาร์ หรือลิงก์ URL และเขียนชื่อเหรียญหรือตัวเลขให้อ่านออกเสียงภาษาไทยได้ลื่นไหล เช่น บิตคอยน์ อีเธอเรียม โซลานา ดอลลาร์สหรัฐ เปอร์เซ็นต์"
 }}
 """.strip()
 
@@ -54,13 +141,12 @@ def fetch_crypto_news() -> tuple[str, str]:
         model=GEMINI_MODEL,
         contents=prompt,
         config=types.GenerateContentConfig(
-            tools=[types.Tool(google_search=types.GoogleSearch())],
+            response_mime_type="application/json",
             temperature=0.4,
         ),
     )
 
     raw_text = (response.text or "").strip()
-    # ดึงเฉพาะบล็อก JSON กรณีโมเดลใส่คำเกริ่นหรือ ```json ครอบมา
     start_idx = raw_text.find("{")
     end_idx = raw_text.rfind("}")
     if start_idx == -1 or end_idx == -1 or end_idx <= start_idx:
@@ -114,7 +200,7 @@ def cmd_generate() -> None:
     mp3_path = OUTPUT_DIR / "temp.mp3"
     m4a_path = OUTPUT_DIR / audio_filename
 
-    print("1/3 Fetching today's crypto news from Gemini...")
+    print("1/3 Fetching live crypto prices & news, summarizing with Gemini...")
     text_summary, audio_script = fetch_crypto_news()
 
     print(f"2/3 Generating Thai TTS ({TTS_VOICE})...")
