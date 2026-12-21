@@ -1,0 +1,51 @@
+name: Daily Crypto Morning News (LINE)
+
+on:
+  schedule:
+    # รันทุกวันเวลา 05:50 น. ตามเวลาประเทศไทย (UTC+7 = 22:50 UTC)
+    # เผื่อเวลา GitHub Actions คิวรันประมาณ 5-10 นาที จะถึงมือประมาณ 06:00 น. พอดี
+    - cron: '50 22 * * *'
+  workflow_dispatch: # กดรันทดสอบเองได้ตลอดเวลา
+
+permissions:
+  contents: write
+
+jobs:
+  send-crypto-news:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+
+      - name: Generate Crypto news summary & audio (.m4a)
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          # เลือกเสียงได้: th-TH-PremwadeeNeural (หญิง) หรือ th-TH-NiwatNeural (ชาย)
+          TTS_VOICE: th-TH-PremwadeeNeural
+        run: |
+          python main.py generate
+
+      - name: Publish audio file to GitHub Pages
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./output/public
+          # ลบไฟล์เสียงเก่าอัตโนมัติ (เก็บเฉพาะของวันนี้เพื่อให้ Repo เล็กตลอดไป)
+          keep_files: false
+
+      - name: Send Text + Audio to LINE
+        env:
+          LINE_CHANNEL_ACCESS_TOKEN: ${{ secrets.LINE_CHANNEL_ACCESS_TOKEN }}
+          LINE_TARGET_USER_ID: ${{ secrets.LINE_TARGET_USER_ID }}
+          PAGES_BASE_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
+        run: |
+          python main.py send
