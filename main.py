@@ -19,6 +19,7 @@ from google.genai import types
 BKK_TZ = timezone(timedelta(hours=7))
 OUTPUT_DIR = Path("output")
 TTS_VOICE = os.getenv("TTS_VOICE", "th-TH-PremwadeeNeural")
+AUDIO_SPEED = float(os.getenv("AUDIO_SPEED", "1.25"))
 GEMINI_MODELS = [
     m.strip()
     for m in os.getenv(
@@ -184,11 +185,11 @@ def fetch_crypto_news() -> tuple[str, str]:
 
 
 async def _edge_tts_save(script: str, mp3_path: Path) -> None:
-    communicate = edge_tts.Communicate(script, voice=TTS_VOICE, rate="+0%")
+    communicate = edge_tts.Communicate(script, voice=TTS_VOICE, rate="+15%")
     await communicate.save(str(mp3_path))
 
 
-def synthesize_mp3(script: str, mp3_path: Path) -> None:
+def synthesize_mp3(script: str, mp3_path: Path) -> str:
     """ลอง Edge TTS ก่อน (เสียงเนียน) หาก IP ของ GitHub Actions ถูกบล็อก ให้สลับใช้ gTTS ภาษาไทยอัตโนมัติ"""
     for attempt in range(1, 2):
         try:
@@ -196,25 +197,30 @@ def synthesize_mp3(script: str, mp3_path: Path) -> None:
             asyncio.run(_edge_tts_save(script, mp3_path))
             if mp3_path.exists() and mp3_path.stat().st_size > 1000:
                 print("  - Edge TTS succeeded!", flush=True)
-                return
+                return "edge"
         except Exception as exc:
             print(f"  - Edge TTS failed: {exc}", flush=True)
 
-    print("  - Falling back to Google TTS (gTTS Thai)...")
+    print("  - Falling back to Google TTS (gTTS Thai)...", flush=True)
     tts = gTTS(text=script, lang="th")
     tts.save(str(mp3_path))
-    print("  - gTTS succeeded!")
+    print("  - gTTS succeeded!", flush=True)
+    return "gtts"
 
 
-def convert_mp3_to_m4a(mp3_path: Path, m4a_path: Path) -> int:
+def convert_mp3_to_m4a(mp3_path: Path, m4a_path: Path, speed: float = 1.0) -> int:
     """แปลง MP3 เป็น M4A (AAC) ตามข้อกำหนดของ LINE Messaging API และคืนค่า duration (ms)"""
+    cmd = ["ffmpeg", "-y", "-i", str(mp3_path)]
+    if speed and abs(speed - 1.0) > 0.01:
+        clamped = max(0.5, min(2.0, speed))
+        cmd += ["-filter:a", f"atempo={clamped:.2f}"]
+    cmd += [
+        "-c:a", "aac", "-b:a", "96k",
+        "-movflags", "+faststart",
+        str(m4a_path),
+    ]
     subprocess.run(
-        [
-            "ffmpeg", "-y", "-i", str(mp3_path),
-            "-c:a", "aac", "-b:a", "96k",
-            "-movflags", "+faststart",
-            str(m4a_path),
-        ],
+        cmd,
         check=True,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -246,10 +252,11 @@ def cmd_generate() -> None:
     text_summary, audio_script = fetch_crypto_news()
 
     print(f"2/3 Generating Thai TTS ({TTS_VOICE} with gTTS fallback)...")
-    synthesize_mp3(audio_script, mp3_path)
+    tts_engine = synthesize_mp3(audio_script, mp3_path)
 
-    print("3/3 Converting MP3 to M4A for LINE...")
-    duration_ms = convert_mp3_to_m4a(mp3_path, m4a_path)
+    speed = AUDIO_SPEED if tts_engine == "gtts" else 1.0
+    print(f"3/3 Converting MP3 to M4A for LINE (speed={speed}x)...")
+    duration_ms = convert_mp3_to_m4a(mp3_path, m4a_path, speed=speed)
     mp3_path.unlink(missing_ok=True)
 
     # สร้างไฟล์สำหรับ deploy ขึ้น GitHub Pages (เก็บเฉพาะไฟล์เสียงใน public/)

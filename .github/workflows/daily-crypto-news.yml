@@ -32,6 +32,8 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           # เลือกเสียงได้: th-TH-PremwadeeNeural (หญิง) หรือ th-TH-NiwatNeural (ชาย)
           TTS_VOICE: th-TH-PremwadeeNeural
+          # ความเร็วเสียงสำหรับ gTTS (เช่น 1.20 = เร็วขึ้น 20%, 1.25 = เร็วขึ้น 25%)
+          AUDIO_SPEED: "1.25"
         run: |
           python -u main.py generate
 
