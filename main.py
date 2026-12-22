@@ -286,8 +286,11 @@ def wait_for_url(url: str, timeout_sec: int = 120) -> None:
 
 
 def cmd_send() -> None:
-    line_token = os.environ["LINE_CHANNEL_ACCESS_TOKEN"]
-    line_user_id = os.environ["LINE_TARGET_USER_ID"]
+    line_token = os.environ["LINE_CHANNEL_ACCESS_TOKEN"].strip()
+    raw_targets = os.environ["LINE_TARGET_USER_ID"]
+    target_ids = [uid.strip() for uid in raw_targets.split(",") if uid.strip()]
+    if not target_ids:
+        raise ValueError("LINE_TARGET_USER_ID is empty.")
     pages_base_url = os.environ["PAGES_BASE_URL"].rstrip("/")
 
     text_summary = (OUTPUT_DIR / "message.txt").read_text(encoding="utf-8")
@@ -300,23 +303,27 @@ def cmd_send() -> None:
     if len(text_summary) > 4900:
         text_summary = text_summary[:4897] + "..."
 
-    payload = {
-        "to": line_user_id,
-        "messages": [
-            {
-                "type": "text",
-                "text": text_summary,
-            },
-            {
-                "type": "audio",
-                "originalContentUrl": audio_url,
-                "duration": meta["duration_ms"],
-            },
-        ],
-    }
+    messages = [
+        {
+            "type": "text",
+            "text": text_summary,
+        },
+        {
+            "type": "audio",
+            "originalContentUrl": audio_url,
+            "duration": meta["duration_ms"],
+        },
+    ]
+
+    if len(target_ids) == 1:
+        api_url = "https://api.line.me/v2/bot/message/push"
+        payload = {"to": target_ids[0], "messages": messages}
+    else:
+        api_url = "https://api.line.me/v2/bot/message/multicast"
+        payload = {"to": target_ids, "messages": messages}
 
     resp = requests.post(
-        "https://api.line.me/v2/bot/message/push",
+        api_url,
         headers={
             "Authorization": f"Bearer {line_token}",
             "Content-Type": "application/json",
@@ -325,8 +332,8 @@ def cmd_send() -> None:
         timeout=30,
     )
     if not resp.ok:
-        raise RuntimeError(f"LINE Push API error {resp.status_code}: {resp.text}")
-    print("Successfully sent text + audio to LINE!")
+        raise RuntimeError(f"LINE API error {resp.status_code}: {resp.text}")
+    print(f"Successfully sent text + audio to {len(target_ids)} LINE user(s)!")
 
 
 if __name__ == "__main__":
